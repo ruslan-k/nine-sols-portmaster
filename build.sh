@@ -18,7 +18,7 @@ UNITY_VER="2022.3.62f3"
 UNITYPY_URL="https://files.pythonhosted.org/packages/10/a4/5b1c786cae645d30c882eac7933ab7c8916e13f1a571bf7d0f2cdc942a52/unitypy-1.25.4.tar.gz"
 TPK_SHA256="16f1f8b809d1cd3bc3aeebf0cd43ecd3690b326a7a88b2273e57bcd83f5df608"
 MAKE_RELEASE=0
-RELEASE_TAG="v1.0.0"
+RELEASE_TAG="v1.1.0"
 
 while [ $# -gt 0 ]; do
   case "$1" in

@@ -52,7 +52,7 @@ Tested live on **Anbernic RG Vita PRO** (RK3576, Mali-G52 MP2, 1920×1080 60 Hz 
 - Linux x86_64 or arm64 host with ~40 GB temporary free disk space (`data.unity3d` unpacks to ~29 GB during build)
 - `git`, `curl`, `zip`, `tar`, Rust/Cargo (to build `pmu`), `.NET 8 SDK` (`dotnet`), and Python 3 with `UnityPy` and `lz4` (`pip install UnityPy lz4`)
 - Steam Windows installation of **Nine Sols** (`NineSols_Data/` containing `data.unity3d`, `Managed/`, `Plugins/x86_64/AkSoundEngine.dll`, `StreamingAssets/`)
-- Optionally, the prebuilt open-source ARM64 runtime zip (`Nine-Sols-ARM64-Runtime-v1.0.0.zip`) from the [GitHub Releases](https://github.com/ruslan-k/nine-sols-portmaster/releases) page to skip cross-compiling `ua_host` and Mono `unity-2022.3-mbe`
+- Optionally, the prebuilt open-source ARM64 runtime zip (`Nine-Sols-ARM64-Runtime-v1.1.0.zip`) from the [GitHub Releases](https://github.com/ruslan-k/nine-sols-portmaster/releases) page to skip cross-compiling `ua_host` and Mono `unity-2022.3-mbe`
 
 ---
 
@@ -64,7 +64,7 @@ Tested live on **Anbernic RG Vita PRO** (RK3576, Mali-G52 MP2, 1920×1080 60 Hz 
    git clone https://github.com/ruslan-k/nine-sols-portmaster.git
    cd nine-sols-portmaster
    mkdir -p prebuilt
-   unzip Nine-Sols-ARM64-Runtime-v1.0.0.zip -d prebuilt
+   unzip Nine-Sols-ARM64-Runtime-v1.1.0.zip -d prebuilt
    ```
 
 2. Run `build.sh` pointing to your Steam Windows **Nine Sols** install directory:
