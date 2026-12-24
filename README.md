@@ -16,9 +16,9 @@ Tested live on **Anbernic RG Vita PRO** (RK3576, Mali-G52 MP2, 1920×1080 60 Hz 
   - Extends `portmaster-unity`'s `pmu wwise` converter to parse Wwise 2022.1 (`v145`) `STMG` & `HIRC` soundbanks byte-for-byte, decode Wwise `0x8311` Platinum ADPCM (`PTADPCM`), resolve loose `Media/*.wem` files, and deduplicate all 251 shared streamed media tracks into `Init.uaww.pak`.
   - Converts and verifies all **203 soundbanks** (3,969 events, 9,384 nodes, 0 unresolved; Vorbis codebooks read locally from your `AkSoundEngine.dll`).
   - Plays dynamic music, ambience, voices, and SFX at 48 kHz stereo through `ua_host`'s built-in open-source `wwplay` mixer (~1.8% of one CPU core).
-- **GLES 3.00 Shader & Post-Processing v2 Fixes (`tools/fix_ppv2_yflip.py`):**
+- **GLES 3.00 Shader, Post-Processing v2 & GrabPass Fixes (`tools/fix_ppv2_yflip.py`):**
   - Translates 928/934 Direct3D 11 shaders to GLES 3.00 (`7,836` programs).
-  - Strips baked D3D11 `#if UNITY_UV_STARTS_AT_TOP` UV vertical flips from all 18 `Hidden/PostProcessing/*` shaders (153 flips), fixing both upside-down camera rendering and inverted `Lut2DBaker` 2D LUT green-channel corruption.
+  - Strips baked D3D11 `#if UNITY_UV_STARTS_AT_TOP` vertical UV flips from all 18 `Hidden/PostProcessing/*` shaders in `sharedassets0.assets` (153 flips) — fixing upside-down camera rendering and inverted `Lut2DBaker` 2D LUT green-channel corruption — and all 21 GrabPass / `ComputeGrabScreenPos` shaders in `resources.assets` (`BlendModes/*`, `Henry/SpriteDefault/YiCloak`, `QFSW/Blur`, `2DxFX/Standard/Water*`, 408 flips), fixing vertically mirrored light/color-blend overlay layers and water/blur grab effects.
 - **Mali-G52 Texture & Memory Optimization:**
   - Converts all 4,144 textures (`27.9 GB → 3.26 GB`) to native Mali **ASTC 6×6 at `0.5×` scale**, reducing Nine Sols' `16384×8192` sprite atlases to `8192×4096` (required for Mali-G52's `GL_MAX_TEXTURE_SIZE = 16383`) while remapping 32,303 `SpriteAtlas` entries and 12,217 `Sprite`s automatically.
   - Preserves UI/SDF fonts and `AmplifyColor` LUT textures (`LUT_VintageRed`, `LUT_FoggyNight`, `GeneralLUT_Dark`, `GeneralLUT_Light`, `Blind`) at `1.0×` full resolution (`ASTC 4×4`).
@@ -99,7 +99,7 @@ Tested live on **Anbernic RG Vita PRO** (RK3576, Mali-G52 MP2, 1920×1080 60 Hz 
 - `UA_RENDER_SIZE=1024x576` — Render swapchain resolution (`1024x576` default for smooth Mali-G52 performance; set `1280x720` for higher sharpness on stronger GPUs).
 - `UA_PAD_NAME="Xbox Wireless Controller"` — Selects native Xbox ABXY prompts and Android `InControl` mapping.
 - `UA_FPS=0` — Set to `1` to log per-second FPS and frame-time telemetry in `ninesols/log.txt`.
-- `UA_PRESENT_THREAD=1`, `UA_GL_MEMO=1` — Dedicated Wayland present thread and GLES3 draw-state memoization.
+- `UA_PRESENT_THREAD=1`, `UA_GL_ARENA_MB=16`, `UA_GL_MEMO=0` — Dedicated Wayland present thread, 16 MB GLES3 dynamic vertex arena (0 arena overflows), and disabled draw-state memoization (avoids wasted CPU hash checks when draws do not repeat).
 
 ---
 

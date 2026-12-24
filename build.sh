@@ -193,18 +193,20 @@ if [ -d "$WORK/staged_data/StreamingAssets/aa" ]; then
     --config "$WORK/convert.json" --steps shaders,textures
   (cd "$WORK/converted_aa" && find . -type f ! -name '.pmunity.json' -print0) | while IFS= read -r -d '' rel; do
     mkdir -p "$WORK/staged_data/StreamingAssets/aa/$(dirname "$rel")"
-    cp -f "$WORK/converted_aa/$rel" "$WORK/staged_data/StreamingAssets/aa/$rel"
+    cp --remove-destination -f "$WORK/converted_aa/$rel" "$WORK/staged_data/StreamingAssets/aa/$rel"
   done
 fi
 
 # Overlay converted core assets
 (cd "$WORK/converted" && find . -type f ! -name '.pmunity.json' -print0) | while IFS= read -r -d '' rel; do
   mkdir -p "$WORK/staged_data/$(dirname "$rel")"
-  cp -f "$WORK/converted/$rel" "$WORK/staged_data/$rel"
+  cp --remove-destination -f "$WORK/converted/$rel" "$WORK/staged_data/$rel"
 done
 
-# Fix D3D11 UNITY_UV_STARTS_AT_TOP baked UV flips in Post-Processing v2 shaders (including Lut2DBaker)
-"$PYTHON" "$ROOT/tools/fix_ppv2_yflip.py" "$WORK/staged_data/sharedassets0.assets"
+# Fix D3D11 UNITY_UV_STARTS_AT_TOP baked UV flips in Post-Processing v2 & GrabPass shaders
+"$PYTHON" "$ROOT/tools/fix_ppv2_yflip.py" \
+  "$WORK/staged_data/sharedassets0.assets" \
+  "$WORK/staged_data/resources.assets"
 
 # Patch Managed DLLs (asmpatch streaming-assets + NineSolsPatcher Wwise/Quality fixes)
 mkdir -p "$WORK/asmpatch_out"
