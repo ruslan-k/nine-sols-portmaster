@@ -26,6 +26,7 @@ internal static class Program
         PatchWwiseApi(managedDir);
         PatchAssemblyCSharp(managedDir);
         PatchPostProcessing(managedDir);
+        PatchInControl(managedDir);
         return 0;
     }
 
@@ -170,18 +171,31 @@ internal static class Program
                 .FirstOrDefault(mr => mr != null && mr.Name == "SetActive");
             if (getGoRef != null && setActiveRef != null)
             {
-                var vil = verStart.Body.GetILProcessor();
                 var first = verStart.Body.Instructions[0];
-                // if (!this.IsAlwaysShow) { this.gameObject.SetActive(false); return; }
-                vil.InsertBefore(first, vil.Create(OpCodes.Ldarg_0));
-                vil.InsertBefore(first, vil.Create(OpCodes.Ldfld, isAlwaysShowField));
-                vil.InsertBefore(first, vil.Create(OpCodes.Brtrue, first));
-                vil.InsertBefore(first, vil.Create(OpCodes.Ldarg_0));
-                vil.InsertBefore(first, vil.Create(OpCodes.Call, getGoRef));
-                vil.InsertBefore(first, vil.Create(OpCodes.Ldc_I4_0));
-                vil.InsertBefore(first, vil.Create(OpCodes.Callvirt, setActiveRef));
-                vil.InsertBefore(first, vil.Create(OpCodes.Ret));
-                Console.WriteLine("[NineSolsPatcher] Patched VersionText.Start() to hide top-right beta watermark in Assembly-CSharp.dll");
+                bool alreadyPatched = verStart.Body.Instructions.Count >= 8 &&
+                    verStart.Body.Instructions[0].OpCode == OpCodes.Ldarg_0 &&
+                    verStart.Body.Instructions[1].OpCode == OpCodes.Ldfld &&
+                    verStart.Body.Instructions[1].Operand is FieldReference fref &&
+                    fref.Name == "IsAlwaysShow" &&
+                    (verStart.Body.Instructions[2].OpCode == OpCodes.Brtrue || verStart.Body.Instructions[2].OpCode == OpCodes.Brtrue_S);
+                if (!alreadyPatched)
+                {
+                    var vil = verStart.Body.GetILProcessor();
+                    // if (!this.IsAlwaysShow) { this.gameObject.SetActive(false); return; }
+                    vil.InsertBefore(first, vil.Create(OpCodes.Ldarg_0));
+                    vil.InsertBefore(first, vil.Create(OpCodes.Ldfld, isAlwaysShowField));
+                    vil.InsertBefore(first, vil.Create(OpCodes.Brtrue, first));
+                    vil.InsertBefore(first, vil.Create(OpCodes.Ldarg_0));
+                    vil.InsertBefore(first, vil.Create(OpCodes.Call, getGoRef));
+                    vil.InsertBefore(first, vil.Create(OpCodes.Ldc_I4_0));
+                    vil.InsertBefore(first, vil.Create(OpCodes.Callvirt, setActiveRef));
+                    vil.InsertBefore(first, vil.Create(OpCodes.Ret));
+                    Console.WriteLine("[NineSolsPatcher] Patched VersionText.Start() to hide top-right beta watermark in Assembly-CSharp.dll");
+                }
+                else
+                {
+                    Console.WriteLine("[NineSolsPatcher] VersionText.Start() already patched");
+                }
             }
             else
             {
@@ -253,5 +267,160 @@ internal static class Program
 
         SaveAssembly(asm, dllPath);
         Console.WriteLine($"[NineSolsPatcher] Enabled mobile fastMode Bloom ({replaced} sites) in Unity.Postprocessing.Runtime.dll");
+    }
+
+    /// <summary>
+    /// Fix InControl.dll for Windows-compiled builds running on the Android ARM64 player:
+    /// 1) InControl.Utility.GetPlatformName(bool) is compiled under #if UNITY_STANDALONE_WIN to
+    ///    always return GetWindowsVersion() ("Windows ..."), causing UnityInputDeviceManager to
+    ///    skip all Android profiles and match XboxOneWinUnityProfile instead (whose Windows
+    ///    DirectInput axis/button indices break D-Pad Up/Down/Left/Right, Right Stick, Start/Menu,
+    ///    and Select/View on Android). Patch it to read UnityEngine.SystemInfo.operatingSystem.
+    /// 2) XboxOneBluetoothAndroidUnityProfile maps Left/Right Trigger to Analog 12/11 (a Bluetooth
+    ///    driver quirk), whereas ua_host exposes standard Android AXIS_LTRIGGER/AXIS_RTRIGGER at
+    ///    Analog 6/7 (matching Xbox360AndroidUnityProfile). Patch them to Analog 6 and Analog 7.
+    /// </summary>
+    private static void PatchInControl(string managedDir)
+    {
+        string dllPath = Path.Combine(managedDir, "InControl.dll");
+        if (!File.Exists(dllPath))
+        {
+            Console.WriteLine($"[NineSolsPatcher] Skipping InControl patch (missing {dllPath})");
+            return;
+        }
+
+        string corePath = Path.Combine(managedDir, "UnityEngine.CoreModule.dll");
+        if (!File.Exists(corePath))
+        {
+            Console.Error.WriteLine($"[NineSolsPatcher] Warning: UnityEngine.CoreModule.dll not found in {managedDir}");
+            return;
+        }
+
+        using var coreAsm = ReadAssembly(corePath, managedDir);
+        var sysInfoType = coreAsm.MainModule.GetType("UnityEngine.SystemInfo");
+        var getOsDef = sysInfoType?.Methods.FirstOrDefault(m => m.Name == "get_operatingSystem" && m.Parameters.Count == 0);
+        if (getOsDef == null)
+        {
+            Console.Error.WriteLine("[NineSolsPatcher] Warning: UnityEngine.SystemInfo.get_operatingSystem not found");
+            return;
+        }
+
+        using var asm = ReadAssembly(dllPath, managedDir);
+        bool modified = false;
+
+        // 1. Utility.GetPlatformName(bool upperCase): GetWindowsVersion() -> SystemInfo.operatingSystem
+        var utilType = asm.MainModule.GetType("InControl.Utility");
+        var getPlat = utilType?.Methods.FirstOrDefault(m =>
+            m.Name == "GetPlatformName" && m.HasBody && m.Parameters.Count == 1);
+        if (getPlat != null)
+        {
+            var getOsRef = asm.MainModule.ImportReference(getOsDef);
+            int callsPatched = 0;
+            bool alreadyPatched = false;
+            foreach (var ins in getPlat.Body.Instructions)
+            {
+                if (ins.OpCode == OpCodes.Call && ins.Operand is MethodReference mr)
+                {
+                    if (mr.Name == "GetWindowsVersion")
+                    {
+                        ins.Operand = getOsRef;
+                        callsPatched++;
+                        modified = true;
+                    }
+                    else if (mr.Name == "get_operatingSystem")
+                    {
+                        alreadyPatched = true;
+                    }
+                }
+            }
+            if (callsPatched > 0)
+                Console.WriteLine($"[NineSolsPatcher] Patched InControl.Utility.GetPlatformName() -> SystemInfo.operatingSystem ({callsPatched} site)");
+            else if (alreadyPatched)
+                Console.WriteLine("[NineSolsPatcher] InControl.Utility.GetPlatformName() already uses SystemInfo.operatingSystem");
+            else
+                Console.Error.WriteLine("[NineSolsPatcher] Warning: GetWindowsVersion() call not found in InControl.Utility.GetPlatformName()");
+        }
+        else
+        {
+            Console.Error.WriteLine("[NineSolsPatcher] Warning: InControl.Utility.GetPlatformName not found");
+        }
+
+        // 2. XboxOneBluetoothAndroidUnityProfile.Define(): Left Trigger Analog(12)->Analog(6), Right Trigger Analog(11)->Analog(7)
+        var xbType = asm.MainModule.GetType("InControl.UnityDeviceProfiles.XboxOneBluetoothAndroidUnityProfile");
+        var xbDefine = xbType?.Methods.FirstOrDefault(m => m.Name == "Define" && m.HasBody);
+        if (xbDefine != null)
+        {
+            var instrs = xbDefine.Body.Instructions;
+            int trigPatched = 0;
+            int trigAlready = 0;
+            for (int i = 0; i < instrs.Count; i++)
+            {
+                if (instrs[i].OpCode == OpCodes.Ldstr && instrs[i].Operand is string label &&
+                    (label == "Left Trigger" || label == "Right Trigger"))
+                {
+                    int wantAxis = label == "Left Trigger" ? 6 : 7;
+                    for (int j = i + 1; j < Math.Min(i + 12, instrs.Count - 1); j++)
+                    {
+                        if (instrs[j + 1].OpCode == OpCodes.Call &&
+                            instrs[j + 1].Operand is MethodReference mr &&
+                            mr.Name == "Analog")
+                        {
+                            int curAxis = GetLdcI4Value(instrs[j]);
+                            if (curAxis == wantAxis)
+                            {
+                                trigAlready++;
+                            }
+                            else if (curAxis >= 0)
+                            {
+                                SetLdcI4Value(instrs[j], wantAxis);
+                                trigPatched++;
+                                modified = true;
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            if (trigPatched > 0)
+                Console.WriteLine($"[NineSolsPatcher] Patched XboxOneBluetoothAndroidUnityProfile triggers ({trigPatched} axes -> Analog 6/7) in InControl.dll");
+            else if (trigAlready == 2)
+                Console.WriteLine("[NineSolsPatcher] XboxOneBluetoothAndroidUnityProfile triggers already mapped to Analog 6/7");
+            else
+                Console.Error.WriteLine("[NineSolsPatcher] Warning: XboxOneBluetoothAndroidUnityProfile trigger mappings not found");
+        }
+        else
+        {
+            Console.Error.WriteLine("[NineSolsPatcher] Warning: XboxOneBluetoothAndroidUnityProfile.Define not found");
+        }
+
+        if (modified)
+            SaveAssembly(asm, dllPath);
+    }
+
+    private static int GetLdcI4Value(Instruction ins)
+    {
+        if (ins.OpCode == OpCodes.Ldc_I4_0) return 0;
+        if (ins.OpCode == OpCodes.Ldc_I4_1) return 1;
+        if (ins.OpCode == OpCodes.Ldc_I4_2) return 2;
+        if (ins.OpCode == OpCodes.Ldc_I4_3) return 3;
+        if (ins.OpCode == OpCodes.Ldc_I4_4) return 4;
+        if (ins.OpCode == OpCodes.Ldc_I4_5) return 5;
+        if (ins.OpCode == OpCodes.Ldc_I4_6) return 6;
+        if (ins.OpCode == OpCodes.Ldc_I4_7) return 7;
+        if (ins.OpCode == OpCodes.Ldc_I4_8) return 8;
+        if (ins.OpCode == OpCodes.Ldc_I4_S && ins.Operand is sbyte sb) return sb;
+        if (ins.OpCode == OpCodes.Ldc_I4 && ins.Operand is int iv) return iv;
+        return -1;
+    }
+
+    private static void SetLdcI4Value(Instruction ins, int val)
+    {
+        ins.Operand = null;
+        switch (val)
+        {
+            case 6: ins.OpCode = OpCodes.Ldc_I4_6; break;
+            case 7: ins.OpCode = OpCodes.Ldc_I4_7; break;
+            default: ins.OpCode = OpCodes.Ldc_I4_S; ins.Operand = (sbyte)val; break;
+        }
     }
 }

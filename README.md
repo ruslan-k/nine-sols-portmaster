@@ -28,7 +28,8 @@ Tested live on **Anbernic RG Vita PRO** (RK3576, Mali-G52 MP2, 1920×1080 60 Hz 
   - Keeps `RCGUI.QualityRotateSelector.GetDefaultGPULevel()` at `2` (`globalTextureMipmapLimit = 0`) so pre-scaled `0.5×` ASTC textures are never halved a second time on `<1080p` render targets.
   - Hides the top-right beta/staging `VersionText` watermark (`IsAlwaysShow == false`), matching retail Steam behavior.
   - Enables Unity Post-Processing v2's mobile-optimized 4-tap `Bloom.fastMode` (`BLOOM_LOW`) for substantially lower Mali-G52 fragment load.
-- **Native Gamepad Support:** Uses `UA_PAD_NAME="Xbox Wireless Controller"` with Nine Sols' native `InControl` Android Xbox profile (`A/B/X/Y`, `LB/RB`, `LT/RT`, `Start/Select`, dual sticks, D-Pad, and native Xbox button glyphs).
+  - Fixes Windows-compiled `InControl.dll` on the Android player: patches `InControl.Utility.GetPlatformName(bool)` to read `UnityEngine.SystemInfo.operatingSystem` (instead of the `#if UNITY_STANDALONE_WIN` `GetWindowsVersion()` path, which bypassed all Android profiles and fell back to `XboxOneWinUnityProfile` with mismatched Windows DirectInput axes/buttons) and remaps `XboxOneBluetoothAndroidUnityProfile` triggers from Bluetooth-only `Analog 12/11` to standard Android `AXIS_LTRIGGER`/`AXIS_RTRIGGER` (`Analog 6/7`).
+- **Native Gamepad Support:** Uses `UA_PAD_NAME="Xbox Wireless Controller"` with Nine Sols' patched `InControl` Android Xbox profile (`A/B/X/Y`, `LB/RB`, `LT/RT`, `Start/Select`, dual sticks, full D-Pad, and native Xbox button glyphs).
 - **16:9 Display Support:** Nine Sols enforces 16:9 aspect ratios in `ResolutionSetting.ValidateResolution` (minimum `1024×576`). `port.env` defaults to `UA_RENDER_SIZE=1024x576` (GPU-scaled to 1080p; override to `1280x720` in `port.env` if desired).
 
 ---
@@ -82,15 +83,18 @@ Tested live on **Anbernic RG Vita PRO** (RK3576, Mali-G52 MP2, 1920×1080 60 Hz 
 
 | Button | Action |
 |---|---|
-| Left Stick / D-Pad | Move / Navigate |
+| Left Stick | Move / Navigate |
+| Right Stick | Camera / Map Pan |
+| D-Pad Up | Medicine Pipe (Heal) |
+| D-Pad Left / Right | Switch Item / Navigate |
 | `A` | Jump / Confirm |
-| `B` | Back / Cancel |
+| `B` | Hack / Interact / Cancel |
 | `X` | Slash / Attack |
-| `Y` | Talisman / Interact |
-| `LB` / `RB` | Parry / Shoot |
-| `LT` / `RT` | Heal Pipe / Dash |
+| `Y` | Bow / Special Weapon |
+| `LB` / `RB` | Parry / Talisman (`FooAttack`) |
+| `LT` / `RT` | Mystic Nymph (Drone) / Dash (Dodge) |
 | `Start` | Pause Menu |
-| `Select` | Map / Menu |
+| `Select` | Map |
 | `Select + Start` | Exit port (`gptokeyb2`) |
 
 ---
