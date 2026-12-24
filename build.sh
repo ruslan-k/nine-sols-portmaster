@@ -203,7 +203,7 @@ fi
   cp --remove-destination -f "$WORK/converted/$rel" "$WORK/staged_data/$rel"
 done
 
-# Fix D3D11 UNITY_UV_STARTS_AT_TOP baked UV flips in Post-Processing v2 & GrabPass shaders
+# Fix D3D11 UNITY_UV_STARTS_AT_TOP UV flips (PPv2 & GrabPass) and 2DxFX negative-alpha clamp
 "$PYTHON" "$ROOT/tools/fix_ppv2_yflip.py" \
   "$WORK/staged_data/sharedassets0.assets" \
   "$WORK/staged_data/resources.assets"

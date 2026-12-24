@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """
-Fix Unity shaders translated from Direct3D 11 bytecode to OpenGL ES 3.00 by pmhlslcc
-where `#if UNITY_UV_STARTS_AT_TOP` vertical Y-flips were baked into the D3D11 bytecode:
+Fix Unity shaders translated from Direct3D 11 bytecode to OpenGL ES 3.00 by pmhlslcc:
 
 1. Unity PostProcessing Stack v2 (`Hidden/PostProcessing/*` in sharedassets0.assets):
    Fullscreen-triangle UVs flipped vertically (`y = 1 - y`), inverting both camera output
@@ -10,10 +9,17 @@ where `#if UNITY_UV_STARTS_AT_TOP` vertical Y-flips were baked into the D3D11 by
    `QFSW/Blur`, `2DxFX/Standard/Water*` in resources.assets):
    `_GrabTexture` / `_BMSharedGT` sampled with `1.0 - y` instead of `y`, vertically mirroring
    additive/multiply/overlay light layers and water/blur effects on OpenGL ES 3.00.
+3. 2DxFX unclamped negative alpha (`2DxFX/Standard/*` in resources.assets):
+   Computes `alpha = tex.a * color.a - _Alpha` without clamping at `0.0`. On HDR FP16
+   cameras (e.g. `AltarAnimaitonCamera` during the Apemen ritual cutscene), GLES3 does not
+   clamp negative `SrcAlpha`, turning hidden speech bubbles (`_Alpha = 1.0`, `Blend SrcAlpha One`)
+   into subtractive black outlines around semi-transparent sprite edges. Clamping `max(..., 0.0)`
+   fixes all 50 `2DxFX/Standard/*` shaders.
 
 Each replacement preserves the EXACT byte length of the GLSL source string so all Unity
 ShaderSubProgram offsets, string lengths, and 4-byte alignments stay 100% unchanged.
 """
+import re
 import sys
 import lz4.block
 import UnityPy
@@ -70,6 +76,48 @@ GRAB_PREFIXES = (
     "2DxFX/Standard/Water",
 )
 
+# Match `    SV_Target0.w = <expr> + (-_Alpha);` or `    u_xlatN.w = <expr> + (-_Alpha);`
+# (and PlasmaShield's `u_xlat0.x = u_xlat0.x * u_xlat1.w + (-_Alpha);` feeding SV_Target0.w).
+ALPHA_SUB_RE = re.compile(
+    rb"    (SV_Target0\.w|u_xlat\d+\.w) = ([^\n;]+) \+ \(-_Alpha\);"
+)
+PLASMA_SHIELD_RE = re.compile(
+    rb"    u_xlat0\.x = u_xlat0\.x \* u_xlat1\.w \+ \(-_Alpha\);"
+)
+
+
+def clamp_2dxfx_alpha(shader_name: str, raw: bytes) -> tuple[bytes, int]:
+    if not shader_name.startswith("2DxFX/Standard/"):
+        return raw, 0
+    count = 0
+
+    def repl(m: re.Match) -> bytes:
+        nonlocal count
+        orig = m.group(0)
+        lhs = m.group(1)
+        rhs = m.group(2).replace(b" * ", b"*")
+        body = lhs + b"=max(" + rhs + b"-_Alpha,0.0);"
+        pad = len(orig) - len(body)
+        if pad < 0:
+            body = lhs + b"=max(" + rhs + b"-_Alpha,0.);"
+            pad = len(orig) - len(body)
+        assert pad >= 0, f"Cannot fit exact-length clamp for {orig!r}"
+        count += 1
+        return (b" " * pad) + body
+
+    patched = ALPHA_SUB_RE.sub(repl, raw)
+    if shader_name == "2DxFX/Standard/PlasmaShield":
+        def repl_ps(m: re.Match) -> bytes:
+            nonlocal count
+            orig = m.group(0)
+            body = b"u_xlat0.x=max(u_xlat0.x*u_xlat1.w-_Alpha,0.0);"
+            pad = len(orig) - len(body)
+            assert pad >= 0
+            count += 1
+            return (b" " * pad) + body
+        patched = PLASMA_SHIELD_RE.sub(repl_ps, patched)
+    return patched, count
+
 
 def replacements_for(shader_name: str):
     if shader_name.startswith("Hidden/PostProcessing/"):
@@ -90,7 +138,8 @@ def fix_assets(path: str) -> None:
         t = o.read_typetree()
         nm = t.get("m_ParsedForm", {}).get("m_Name", "")
         reps = replacements_for(nm)
-        if not reps:
+        is_2dxfx = nm.startswith("2DxFX/Standard/")
+        if not reps and not is_2dxfx:
             continue
         plats = t.get("platforms", [])
         if 9 not in plats:
@@ -121,11 +170,17 @@ def fix_assets(path: str) -> None:
                 if plat == 9:
                     raw = lz4.block.decompress(chunk, uncompressed_size=ul)
                     patched = raw
-                    for old, new in reps:
-                        cnt = patched.count(old)
-                        if cnt:
-                            patched = patched.replace(old, new)
-                            total_subs += cnt
+                    if reps:
+                        for old, new in reps:
+                            cnt = patched.count(old)
+                            if cnt:
+                                patched = patched.replace(old, new)
+                                total_subs += cnt
+                                changed_shader = True
+                    if is_2dxfx:
+                        patched, acnt = clamp_2dxfx_alpha(nm, patched)
+                        if acnt:
+                            total_subs += acnt
                             changed_shader = True
                     if patched != raw:
                         assert len(patched) == len(raw) == ul
@@ -148,7 +203,7 @@ def fix_assets(path: str) -> None:
         data = env.file.save()
         with open(path, "wb") as f:
             f.write(data)
-    print(f"[fix_ppv2_yflip] {path}: fixed {shaders_fixed} shaders ({total_subs} D3D11 UV flips removed)")
+    print(f"[fix_ppv2_yflip] {path}: fixed {shaders_fixed} shaders ({total_subs} GLES3 patches applied)")
 
 
 if __name__ == "__main__":
