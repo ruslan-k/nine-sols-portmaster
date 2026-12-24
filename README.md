@@ -1,0 +1,110 @@
+# Nine Sols — Native ARM64 PortMaster Port
+
+Native 64-bit ARM (`aarch64`) Linux PortMaster port of **Nine Sols** (Red Candle Games, Steam Windows build, Unity `2022.3.62f3` Mono) built on top of [`wild1walker/portmaster-unity`](https://github.com/wild1walker/portmaster-unity).
+
+Tested live on **Anbernic RG Vita PRO** (RK3576, Mali-G52 MP2, 1920×1080 60 Hz OLED, 4 GB RAM, ROCKNIX Wayland/Sway).
+
+> **No game assets or proprietary engine binaries are included in this repository.**
+> You must supply your own legitimately purchased Steam (Windows) copy of **Nine Sols** (`AppID 1809540`). The build script fetches the official Unity `2022.3.62f3` Android player directly from Unity's servers and extracts Wwise Vorbis codebooks locally from your own copy's `AkSoundEngine.dll`.
+
+---
+
+## Highlights & Technical Notes
+
+- **Native ARM64 Unity 2022.3.62f3 Mono Execution:** Runs natively on `aarch64` via `ua_host` + `libil2cpp_mono.so` + ARM64 `unity-2022.3-mbe` (`libmonobdwgc-2.0.so`) and the official Unity `2022.3.62f3` Android ARM64 player (zero Box64/Wine overhead).
+- **Full Wwise 2022.1 (`bank_version = 145`) Open-Source Audio (`tools/patches/wwise-v145.patch`):**
+  - Extends `portmaster-unity`'s `pmu wwise` converter to parse Wwise 2022.1 (`v145`) `STMG` & `HIRC` soundbanks byte-for-byte, decode Wwise `0x8311` Platinum ADPCM (`PTADPCM`), resolve loose `Media/*.wem` files, and deduplicate all 251 shared streamed media tracks into `Init.uaww.pak`.
+  - Converts and verifies all **203 soundbanks** (3,969 events, 9,384 nodes, 0 unresolved; Vorbis codebooks read locally from your `AkSoundEngine.dll`).
+  - Plays dynamic music, ambience, voices, and SFX at 48 kHz stereo through `ua_host`'s built-in open-source `wwplay` mixer (~1.8% of one CPU core).
+- **GLES 3.00 Shader & Post-Processing v2 Fixes (`tools/fix_ppv2_yflip.py`):**
+  - Translates 928/934 Direct3D 11 shaders to GLES 3.00 (`7,836` programs).
+  - Strips baked D3D11 `#if UNITY_UV_STARTS_AT_TOP` UV vertical flips from all 18 `Hidden/PostProcessing/*` shaders (153 flips), fixing both upside-down camera rendering and inverted `Lut2DBaker` 2D LUT green-channel corruption.
+- **Mali-G52 Texture & Memory Optimization:**
+  - Converts all 4,144 textures (`27.9 GB → 3.26 GB`) to native Mali **ASTC 6×6 at `0.5×` scale**, reducing Nine Sols' `16384×8192` sprite atlases to `8192×4096` (required for Mali-G52's `GL_MAX_TEXTURE_SIZE = 16383`) while remapping 32,303 `SpriteAtlas` entries and 12,217 `Sprite`s automatically.
+  - Preserves UI/SDF fonts and `AmplifyColor` LUT textures (`LUT_VintageRed`, `LUT_FoggyNight`, `GeneralLUT_Dark`, `GeneralLUT_Light`, `Blind`) at `1.0×` full resolution (`ASTC 4×4`).
+- **Targeted Managed Patches (`tools/NineSolsPatcher`):**
+  - Guards all 23 Wwise `Ak*.CopyTo(T)` methods against `null` SWIG sub-struct pointers so `AkWwiseInitializationSettings.InitializeSoundEngine()` completes cleanly and loads `Init.bnk` (42 buses + 251 streamed tracks).
+  - Keeps `RCGUI.QualityRotateSelector.GetDefaultGPULevel()` at `2` (`globalTextureMipmapLimit = 0`) so pre-scaled `0.5×` ASTC textures are never halved a second time on `<1080p` render targets.
+  - Hides the top-right beta/staging `VersionText` watermark (`IsAlwaysShow == false`), matching retail Steam behavior.
+  - Enables Unity Post-Processing v2's mobile-optimized 4-tap `Bloom.fastMode` (`BLOOM_LOW`) for substantially lower Mali-G52 fragment load.
+- **Native Gamepad Support:** Uses `UA_PAD_NAME="Xbox Wireless Controller"` with Nine Sols' native `InControl` Android Xbox profile (`A/B/X/Y`, `LB/RB`, `LT/RT`, `Start/Select`, dual sticks, D-Pad, and native Xbox button glyphs).
+- **16:9 Display Support:** Nine Sols enforces 16:9 aspect ratios in `ResolutionSetting.ValidateResolution` (minimum `1024×576`). `port.env` defaults to `UA_RENDER_SIZE=1024x576` (GPU-scaled to 1080p; override to `1280x720` in `port.env` if desired).
+
+---
+
+## Verified Live Metrics (Anbernic RG Vita PRO / ROCKNIX)
+
+| Metric | Result |
+|---|---|
+| Render Resolution | `1024×576` GPU-scaled to `1920×1080` (`UA_RENDER_SIZE=1024x576`) |
+| Opening Cutscenes (1080p VP8 WebM) | **60.0 FPS** locked (`16.7 ms` avg) |
+| Gameplay (Peach Blossom Village) | **52–54 FPS** (`18.6 ms` avg / `19.0 ms` p99, 0 hitch, vs 37.5 FPS at 720p) |
+| RAM Usage (`VmRSS` / `VmHWM`) | **1,059 MB** RSS / **1,065 MB** HWM (of 3,923 MB) |
+| Audio (Wwise 2022.1 v145) | 48 kHz stereo via `wwplay` + PipeWire (~1.8% CPU, 42 buses, all 203 banks) |
+| Disk Footprint | ~8.0 GB (`5.4 GB` APK + 2 OBBs + `2.6 GB` `wwise/`) |
+
+---
+
+## Requirements (Build Machine)
+
+- Linux x86_64 or arm64 host with ~40 GB temporary free disk space (`data.unity3d` unpacks to ~29 GB during build)
+- `git`, `curl`, `zip`, `tar`, Rust/Cargo (to build `pmu`), `.NET 8 SDK` (`dotnet`), and Python 3 with `UnityPy` and `lz4` (`pip install UnityPy lz4`)
+- Steam Windows installation of **Nine Sols** (`NineSols_Data/` containing `data.unity3d`, `Managed/`, `Plugins/x86_64/AkSoundEngine.dll`, `StreamingAssets/`)
+- Optionally, the prebuilt open-source ARM64 runtime zip (`Nine-Sols-ARM64-Runtime-v1.0.0.zip`) from the [GitHub Releases](https://github.com/ruslan-k/nine-sols-portmaster/releases) page to skip cross-compiling `ua_host` and Mono `unity-2022.3-mbe`
+
+---
+
+## Building the Port
+
+1. Clone this repository and (optionally) extract the open-source ARM64 runtime release archive:
+
+   ```bash
+   git clone https://github.com/ruslan-k/nine-sols-portmaster.git
+   cd nine-sols-portmaster
+   mkdir -p prebuilt
+   unzip Nine-Sols-ARM64-Runtime-v1.0.0.zip -d prebuilt
+   ```
+
+2. Run `build.sh` pointing to your Steam Windows **Nine Sols** install directory:
+
+   ```bash
+   ./build.sh --game "/path/to/Nine Sols"
+   ```
+
+   (`build.sh` automatically clones `portmaster-unity`, applies `tools/patches/wwise-v145.patch`, converts shaders/textures/Wwise banks, patches assemblies, fetches Unity `2022.3.62f3` Android runtime + Unix BCL, and packs `out/portmaster/`.)
+
+3. Copy `out/portmaster/Nine Sols.sh` and `out/portmaster/ninesols/` into your handheld's `ports/` folder (e.g. `/storage/roms/ports/` on ROCKNIX).
+
+---
+
+## Controls (Default Xbox Layout)
+
+| Button | Action |
+|---|---|
+| Left Stick / D-Pad | Move / Navigate |
+| `A` | Jump / Confirm |
+| `B` | Back / Cancel |
+| `X` | Slash / Attack |
+| `Y` | Talisman / Interact |
+| `LB` / `RB` | Parry / Shoot |
+| `LT` / `RT` | Heal Pipe / Dash |
+| `Start` | Pause Menu |
+| `Select` | Map / Menu |
+| `Select + Start` | Exit port (`gptokeyb2`) |
+
+---
+
+## Runtime Configuration (`ninesols/port.env`)
+
+- `UA_RENDER_SIZE=1024x576` — Render swapchain resolution (`1024x576` default for smooth Mali-G52 performance; set `1280x720` for higher sharpness on stronger GPUs).
+- `UA_PAD_NAME="Xbox Wireless Controller"` — Selects native Xbox ABXY prompts and Android `InControl` mapping.
+- `UA_FPS=0` — Set to `1` to log per-second FPS and frame-time telemetry in `ninesols/log.txt`.
+- `UA_PRESENT_THREAD=1`, `UA_GL_MEMO=1` — Dedicated Wayland present thread and GLES3 draw-state memoization.
+
+---
+
+## License & Credits
+
+- Port scripts, `NineSolsPatcher`, `fix_ppv2_yflip.py`, and `wwise-v145.patch` are licensed under the **MIT License** (see [LICENSE](LICENSE)).
+- Built on [`wild1walker/portmaster-unity`](https://github.com/wild1walker/portmaster-unity); Wwise v145 format details cross-checked against [`bnnm/wwiser`](https://github.com/bnnm/wwiser) and PTADPCM (`0x8311`) table from [`vgmstream`](https://github.com/vgmstream/vgmstream).
+- **Nine Sols** is © Red Candle Games. All game assets remain the property of their respective owners.

@@ -1,0 +1,819 @@
+diff --git a/setup-rs/crates/wwise/src/bnk.rs b/setup-rs/crates/wwise/src/bnk.rs
+index fa41253..4398a5b 100644
+--- a/setup-rs/crates/wwise/src/bnk.rs
++++ b/setup-rs/crates/wwise/src/bnk.rs
+@@ -120,9 +120,12 @@ pub struct Globals {
+     pub rtpc: Vec<(u32, f32)>,
+ }
+ 
+-pub fn globals(stmg: &[u8]) -> Result<Globals> {
++pub fn globals(stmg: &[u8], version: u32) -> Result<Globals> {
+     let r = &mut Rd::new(stmg);
+     let mut g = Globals::default();
++    if version > 140 {
++        r.u16()?; // uFilterBehavior (v141+)
++    }
+     r.f32()?; // volume threshold
+     r.u16()?; // max voices
+     r.u16()?; // max dangerous virtual voices
+diff --git a/setup-rs/crates/wwise/src/hirc.rs b/setup-rs/crates/wwise/src/hirc.rs
+index 64f1ad0..6e026d7 100644
+--- a/setup-rs/crates/wwise/src/hirc.rs
++++ b/setup-rs/crates/wwise/src/hirc.rs
+@@ -18,6 +18,7 @@ pub mod prop {
+     pub const OUTPUT_BUS_VOLUME: u8 = 0x18;
+     pub const LOOP: u8 = 0x3A;
+     pub const INITIAL_DELAY: u8 = 0x3B;
++    pub const ATTENUATION_ID: u8 = 0x46;
+     /// Properties whose value is an integer (the others are floats).
+     pub fn is_int(id: u8) -> bool {
+         matches!(id, 0x07 | 0x0F | 0x10 | 0x2D..=0x35 | 0x37..=0x39 | 0x3A | 0x46)
+@@ -152,17 +153,46 @@ fn state_chunk(r: &mut Rd) -> Result<Vec<StateGroup>> {
+ 
+ /// PositioningParams: None if the node takes its parent's positioning; else the attenuation of a
+ /// 3D sound placed by the game (its emitter's position), 0 for any other (2D, or a 3D path).
+-fn positioning(r: &mut Rd) -> Result<Option<u32>> {
++fn positioning(r: &mut Rd, ver: u32, props: &Props) -> Result<Option<u32>> {
+     let bits = r.u8()?;
+     if bits & 1 == 0 {
+         return Ok(None);
+     }
+     let mut att = 0;
+-    if (bits >> 4) & 1 != 0 {
++    if ver <= 129 {
++        if (bits >> 4) & 1 != 0 {
++            let bits3d = r.u8()?;
++            let a = r.u32()?;
++            if (bits3d >> 6) & 1 == 1 {
++                att = a; // game-defined
++            } else {
++                // an automated 3D path
++                r.u8()?; // path mode
++                r.i32()?; // transition time
++                let nv = r.u32()?;
++                let nv = r.count(nv, 16)?;
++                r.skip(nv * 16)?;
++                let ni = r.u32()?;
++                let ni = r.count(ni, 8 + 12)?;
++                r.skip(ni * 8 + ni * 12)?;
++            }
++        }
++    } else if (bits >> 1) & 1 != 0 {
+         let bits3d = r.u8()?;
+-        let a = r.u32()?;
+-        if (bits3d >> 6) & 1 == 1 {
+-            att = a; // game-defined
++        let pos_type = (bits >> 5) & 3;
++        if pos_type == 0 {
++            let enable_att = if ver <= 132 {
++                true
++            } else {
++                (bits3d >> 3) & 1 != 0
++            };
++            if enable_att {
++                att = match props.get(prop::ATTENUATION_ID) {
++                    Some(Val::I(i)) => i as u32,
++                    Some(Val::F(f)) => f.to_bits(),
++                    None => 0,
++                };
++            }
+         } else {
+             // an automated 3D path
+             r.u8()?; // path mode
+@@ -178,11 +208,14 @@ fn positioning(r: &mut Rd) -> Result<Option<u32>> {
+     Ok(Some(att))
+ }
+ 
+-fn aux(r: &mut Rd) -> Result<()> {
++fn aux(r: &mut Rd, ver: u32) -> Result<()> {
+     let bits = r.u8()?;
+     if (bits >> 3) & 1 != 0 {
+         r.skip(16)?;
+     }
++    if ver > 134 {
++        r.u32()?; // reflectionsAuxBus
++    }
+     Ok(())
+ }
+ 
+@@ -196,6 +229,17 @@ fn fx(r: &mut Rd) -> Result<()> {
+     Ok(())
+ }
+ 
++fn metadata(r: &mut Rd, has_override: bool) -> Result<()> {
++    if has_override {
++        r.u8()?; // bIsOverrideParentMetadata
++    }
++    let n = r.u8()? as usize;
++    if n > 0 {
++        r.skip(n * 6)?; // uFXIndex, fxID, bIsShareSet
++    }
++    Ok(())
++}
++
+ /// NodeBaseParams: what every node of the actor-mixer and music hierarchies has.
+ #[derive(Clone, Debug, Default)]
+ pub struct Base {
+@@ -211,15 +255,18 @@ pub struct Base {
+     pub att: Option<u32>,
+ }
+ 
+-fn base(r: &mut Rd) -> Result<Base> {
++fn base(r: &mut Rd, ver: u32) -> Result<Base> {
+     fx(r)?;
++    if ver > 136 {
++        metadata(r, true)?;
++    }
+     r.u8()?; // override attachment params
+     let bus = r.u32()?;
+     let parent = r.u32()?;
+     r.u8()?; // priority bits
+     let props = props(r, true)?;
+-    let att = positioning(r)?;
+-    aux(r)?;
++    let att = positioning(r, ver, &props)?;
++    aux(r, ver)?;
+     // AdvSettingsParams
+     let kill_newest = r.u8()? & 1 != 0;
+     r.u8()?;
+@@ -284,9 +331,9 @@ pub struct Rule {
+ }
+ 
+ /// MusicNodeParams (+ MusicTransNodeParams' rules when `trans`).
+-fn music(r: &mut Rd, trans: bool) -> Result<(Base, Vec<u32>, Vec<Rule>)> {
++fn music(r: &mut Rd, trans: bool, ver: u32) -> Result<(Base, Vec<u32>, Vec<Rule>)> {
+     r.u8()?; // flags
+-    let b = base(r)?;
++    let b = base(r, ver)?;
+     let ch = children(r)?;
+     r.skip(8 + 8 + 4 + 1 + 1)?; // meter
+     r.u8()?;
+@@ -306,7 +353,7 @@ fn music(r: &mut Rd, trans: bool) -> Result<(Base, Vec<u32>, Vec<Rule>)> {
+             let sync = r.u32()?;
+             r.skip(5)?; // cue filter, play post-exit
+             let fade_in = r.i32()?;
+-            r.skip(20)?; // curve, offset, cue filter, jump to, entry type, pre-entry, match cue name
++            r.skip(if ver > 132 { 22 } else { 20 })?; // curve, offset, cue filter, jump to, [jump to type], entry type, pre-entry, match cue name
+             let mut segment = 0;
+             if r.u8()? != 0 {
+                 segment = r.u32()?;
+@@ -549,13 +596,16 @@ pub mod ty {
+     pub const AUX_BUS: u8 = 18;
+ }
+ 
+-/// AttenuationInitialValues: a cone, the curve each of the 7 uses takes (dry volume, wet game,
+-/// wet user, low pass, high pass, spread, focus; -1 none), the curves, RTPCs on them.
+-fn attenuation(r: &mut Rd) -> Result<Obj> {
++/// AttenuationInitialValues: a cone, the curve each use takes (dry volume first, -1 none),
++/// the curves, RTPCs on them.
++fn attenuation(r: &mut Rd, ver: u32) -> Result<Obj> {
++    if ver > 136 {
++        r.u8()?; // bIsHeightSpreadEnabled
++    }
+     if r.u8()? & 1 != 0 {
+         r.skip(5 * 4)?; // cone: inside and outside angles, outside volume, low and high pass
+     }
+-    let uses = r.take(7)?.to_vec();
++    let uses = r.take(if ver <= 141 { 7 } else { 19 })?.to_vec();
+     let n = r.u8()?;
+     let mut curves = Vec::new();
+     for _ in 0..n {
+@@ -576,7 +626,7 @@ fn attenuation(r: &mut Rd) -> Result<Obj> {
+     Ok(Obj::Attenuation { volume })
+ }
+ 
+-fn action(r: &mut Rd) -> Result<Obj> {
++fn action(r: &mut Rd, ver: u32) -> Result<Obj> {
+     let ty = r.u16()?;
+     let target = r.u32()?;
+     let is_bus = r.u8()? & 1 != 0;
+@@ -596,6 +646,9 @@ fn action(r: &mut Rd) -> Result<Obj> {
+         0x04 => {
+             p.curve = r.u8()? & 0x1f;
+             p.bank = r.u32()?;
++            if ver >= 144 {
++                r.u32()?; // bankType
++            }
+         }
+         0x08..=0x0F | 0x20 | 0x30 => {
+             p.curve = r.u8()? & 0x1f;
+@@ -629,14 +682,14 @@ fn action(r: &mut Rd) -> Result<Obj> {
+     })
+ }
+ 
+-fn bus(r: &mut Rd) -> Result<Obj> {
++fn bus(r: &mut Rd, ver: u32) -> Result<Obj> {
+     let parent = r.u32()?;
+     if parent == 0 {
+         r.u32()?; // audio device share set
+     }
+     let props = props(r, false)?;
+-    positioning(r)?;
+-    aux(r)?;
++    positioning(r, ver, &props)?;
++    aux(r, ver)?;
+     r.skip(1 + 2 + 4 + 1)?; // bits, max instances, channel config, HDR bits
+     r.skip(8)?; // recovery time, max duck volume
+     let nd = r.u32()?;
+@@ -649,6 +702,9 @@ fn bus(r: &mut Rd) -> Result<Obj> {
+     }
+     r.skip(5)?; // fx 0, share set
+     r.u8()?; // override attachment params
++    if ver > 136 {
++        metadata(r, false)?;
++    }
+     let rtpcs = rtpcs(r)?;
+     let states = state_chunk(r)?;
+     Ok(Obj::Bus {
+@@ -659,7 +715,7 @@ fn bus(r: &mut Rd) -> Result<Obj> {
+     })
+ }
+ 
+-fn track(r: &mut Rd) -> Result<Obj> {
++fn track(r: &mut Rd, ver: u32) -> Result<Obj> {
+     r.u8()?; // flags
+     let ns = r.u32()?;
+     let mut sources = Vec::new();
+@@ -670,9 +726,13 @@ fn track(r: &mut Rd) -> Result<Obj> {
+     let mut clips = Vec::new();
+     let mut subtracks = 0;
+     if np > 0 {
+-        for _ in 0..r.count(np, 40)? {
++        let clip_sz = if ver > 132 { 44 } else { 40 };
++        for _ in 0..r.count(np, clip_sz)? {
+             let sub = r.u32()?;
+             let media = r.u32()?;
++            if ver > 132 {
++                r.u32()?; // eventID
++            }
+             clips.push(Clip {
+                 sub,
+                 media,
+@@ -690,7 +750,7 @@ fn track(r: &mut Rd) -> Result<Obj> {
+         let n = r.u32()?;
+         points(r, n)?;
+     }
+-    let base = base(r)?;
++    let base = base(r, ver)?;
+     let kind = r.u8()?;
+     let mut switch = None;
+     if kind == 3 {
+@@ -719,7 +779,7 @@ fn track(r: &mut Rd) -> Result<Obj> {
+ }
+ 
+ /// One object's body (after its type, size and id).
+-pub fn parse(t: u8, body: &[u8]) -> Result<Obj> {
++pub fn parse(t: u8, body: &[u8], ver: u32) -> Result<Obj> {
+     let r = &mut Rd::new(body);
+     let o = match t {
+         ty::STATE => {
+@@ -738,16 +798,16 @@ pub fn parse(t: u8, body: &[u8]) -> Result<Obj> {
+             let src = source(r)?;
+             Obj::Sound {
+                 src,
+-                base: base(r)?,
++                base: base(r, ver)?,
+             }
+         }
+-        ty::ACTION => action(r)?,
++        ty::ACTION => action(r, ver)?,
+         ty::EVENT => {
+             let n = r.var()?;
+             Obj::Event { actions: r.ids(n)? }
+         }
+         ty::RANSEQ => {
+-            let base = base(r)?;
++            let base = base(r, ver)?;
+             let loop_count = r.u16()?;
+             r.skip(4)?;
+             let trans_time = r.f32()?;
+@@ -777,7 +837,7 @@ pub fn parse(t: u8, body: &[u8]) -> Result<Obj> {
+             }
+         }
+         ty::SWITCH => {
+-            let base = base(r)?;
++            let base = base(r, ver)?;
+             let state = r.u8()? == 1;
+             let group = r.u32()?;
+             let default = r.u32()?;
+@@ -804,14 +864,14 @@ pub fn parse(t: u8, body: &[u8]) -> Result<Obj> {
+             }
+         }
+         ty::MIXER => {
+-            let base = base(r)?;
++            let base = base(r, ver)?;
+             Obj::Mixer {
+                 base,
+                 children: children(r)?,
+             }
+         }
+         ty::LAYER => {
+-            let base = base(r)?;
++            let base = base(r, ver)?;
+             let children = children(r)?;
+             let n = r.u32()?;
+             for _ in 0..r.count(n, 15)? {
+@@ -829,18 +889,22 @@ pub fn parse(t: u8, body: &[u8]) -> Result<Obj> {
+             r.u8()?; // continuous validation
+             Obj::Layer { base, children }
+         }
+-        ty::BUS | ty::AUX_BUS => bus(r)?,
+-        ty::ATTENUATION => attenuation(r)?,
++        ty::BUS | ty::AUX_BUS => bus(r, ver)?,
++        ty::ATTENUATION => attenuation(r, ver)?,
+         ty::SEGMENT => {
+-            let (base, children, _) = music(r, false)?;
++            let (base, children, _) = music(r, false, ver)?;
+             let duration = r.f64()?;
+             let n = r.u32()?;
+             let mut markers = Vec::new();
+-            for _ in 0..r.count(n, 16)? {
++            for _ in 0..r.count(n, 13)? {
+                 let id = r.u32()?;
+                 let pos = r.f64()?;
+-                let ns = r.u32()? as usize;
+-                r.skip(ns)?;
++                if ver <= 136 {
++                    let ns = r.u32()? as usize;
++                    r.skip(ns)?;
++                } else {
++                    r.stz()?;
++                }
+                 markers.push((id, pos));
+             }
+             Obj::Segment {
+@@ -850,9 +914,9 @@ pub fn parse(t: u8, body: &[u8]) -> Result<Obj> {
+                 markers,
+             }
+         }
+-        ty::TRACK => track(r)?,
++        ty::TRACK => track(r, ver)?,
+         ty::MUSIC_SWITCH => {
+-            let (base, children, rules) = music(r, true)?;
++            let (base, children, rules) = music(r, true, ver)?;
+             let cont = r.u8()? != 0;
+             let depth = r.u32()?;
+             let d = r.count(depth, 5)?;
+@@ -872,7 +936,7 @@ pub fn parse(t: u8, body: &[u8]) -> Result<Obj> {
+             }
+         }
+         ty::PLAYLIST => {
+-            let (base, children, rules) = music(r, true)?;
++            let (base, children, rules) = music(r, true, ver)?;
+             let n = r.u32()?;
+             let items = if n > 0 { Some(item(r, 0)?) } else { None };
+             Obj::Playlist {
+@@ -891,7 +955,10 @@ pub fn parse(t: u8, body: &[u8]) -> Result<Obj> {
+ }
+ 
+ /// The objects of a HIRC chunk: (type, id, object or the error reading it).
+-pub fn objects(hirc: &[u8]) -> Result<Vec<(u8, u32, Result<Obj>)>> {
++pub fn objects(hirc: &[u8], ver: u32) -> Result<Vec<(u8, u32, Result<Obj>)>> {
++    if hirc.is_empty() {
++        return Ok(Vec::new());
++    }
+     let r = &mut Rd::new(hirc);
+     let n = r.u32()?;
+     let mut v = Vec::new();
+@@ -903,7 +970,7 @@ pub fn objects(hirc: &[u8]) -> Result<Vec<(u8, u32, Result<Obj>)>> {
+             return Err("an object smaller than its id".into());
+         }
+         let id = u32::from_le_bytes(body[..4].try_into().unwrap());
+-        v.push((t, id, parse(t, &body[4..])));
++        v.push((t, id, parse(t, &body[4..], ver)));
+     }
+     Ok(v)
+ }
+diff --git a/setup-rs/crates/wwise/src/lib.rs b/setup-rs/crates/wwise/src/lib.rs
+index 7c24f1b..5373d40 100644
+--- a/setup-rs/crates/wwise/src/lib.rs
++++ b/setup-rs/crates/wwise/src/lib.rs
+@@ -21,7 +21,7 @@ use hirc::{prop, Base, Obj, Props, Tree};
+ pub use rd::Result;
+ 
+ /// The bank versions this reader knows.
+-pub const VERSIONS: &[u32] = &[128];
++pub const VERSIONS: &[u32] = &[128, 145];
+ pub const FORMAT: u32 = 1;
+ 
+ /// Wwise's release of a bank version (as docs/plugins.md lists them).
+@@ -34,6 +34,8 @@ pub fn wwise_line(v: u32) -> &'static str {
+         134 => "2019.1",
+         135 => "2019.2",
+         140 => "2021.1",
++        141 => "2021.1",
++        145 => "2022.1",
+         _ => "?",
+     }
+ }
+@@ -164,9 +166,23 @@ pub fn run(
+     };
+     log(&line);
+     sum.lines.push(line);
++    let has_init = opened
++        .iter()
++        .any(|b| stem(&b.path).eq_ignore_ascii_case("init"));
++    let mut shared_media = BTreeSet::new();
+     let mut docs = Vec::new();
+     for b in &opened {
+-        let doc = bank(b, banks, out, opts, &libs, &mut sum, log)?;
++        let doc = bank(
++            b,
++            banks,
++            out,
++            opts,
++            &libs,
++            has_init,
++            &mut shared_media,
++            &mut sum,
++            log,
++        )?;
+         docs.push(doc);
+     }
+     if opts.check {
+@@ -201,11 +217,14 @@ fn bank(
+     out: &Path,
+     opts: &Opts,
+     libs: &[codebooks::Library],
++    has_init: bool,
++    shared_media: &mut BTreeSet<u32>,
+     sum: &mut Summary,
+     log: &mut dyn FnMut(&str),
+ ) -> Result<Value> {
+     let name = stem(&b.path);
+-    let objs = hirc::objects(&b.hirc).map_err(|e| format!("{}: HIRC: {e}", b.path.display()))?;
++    let objs = hirc::objects(&b.hirc, b.version)
++        .map_err(|e| format!("{}: HIRC: {e}", b.path.display()))?;
+     let mut ok = Vec::new();
+     for (t, i, o) in &objs {
+         match o {
+@@ -236,8 +255,9 @@ fn bank(
+     let mut events = Map::new();
+     let mut attenuations = Map::new();
+     let mut streamed = BTreeSet::new();
++    let mut loose = BTreeSet::new();
+     for (_, i, o) in &ok {
+-        if let Some(v) = node(*i, o, &mut cx, &mut streamed) {
++        if let Some(v) = node(*i, o, &mut cx, &mut streamed, &mut loose) {
+             nodes.insert(i.to_string(), v);
+         }
+         match o {
+@@ -311,9 +331,48 @@ fn bank(
+             .iter()
+             .map(|&(i, o, s)| (i, Some((o, s)), None))
+             .collect();
++        let is_init = name.eq_ignore_ascii_case("init");
++        if is_init && has_init {
++            let mdir = dir.join("Media");
++            if let Ok(rd) = fs::read_dir(&mdir) {
++                let mut mfiles: Vec<(u32, PathBuf)> = rd
++                    .filter_map(|e| e.ok().map(|e| e.path()))
++                    .filter(|p| {
++                        p.is_file()
++                            && p.extension()
++                                .is_some_and(|x| x.eq_ignore_ascii_case("wem"))
++                    })
++                    .filter_map(|p| {
++                        p.file_stem()
++                            .and_then(|s| s.to_str())
++                            .and_then(|s| s.parse::<u32>().ok())
++                            .map(|id| (id, p))
++                    })
++                    .collect();
++                mfiles.sort_by_key(|x| x.0);
++                for (mid, p) in mfiles {
++                    shared_media.insert(mid);
++                    list.retain(|x| x.0 != mid);
++                    list.push((mid, None, Some(p)));
++                }
++            }
++        }
++        let find_wem = |s: u32| -> Option<PathBuf> {
++            let p_root = dir.join(format!("{s}.wem"));
++            if p_root.is_file() {
++                return Some(p_root);
++            }
++            let p_media = dir.join("Media").join(format!("{s}.wem"));
++            if p_media.is_file() {
++                return Some(p_media);
++            }
++            None
++        };
+         for &s in &streamed {
+-            let p = dir.join(format!("{s}.wem"));
+-            if p.is_file() {
++            if !is_init && shared_media.contains(&s) {
++                continue;
++            }
++            if let Some(p) = find_wem(s) {
+                 list.retain(|x| x.0 != s);
+                 list.push((s, None, Some(p)));
+             } else if !b.media.iter().any(|m| m.0 == s) {
+@@ -322,6 +381,16 @@ fn bank(
+                 ));
+             }
+         }
++        for &s in &loose {
++            if !is_init && shared_media.contains(&s) {
++                continue;
++            }
++            if !list.iter().any(|x| x.0 == s) {
++                if let Some(p) = find_wem(s) {
++                    list.push((s, None, Some(p)));
++                }
++            }
++        }
+         for (mid, inbank, file) in list {
+             let r: Result<()> = (|| {
+                 match (&inbank, &file) {
+@@ -370,6 +439,16 @@ fn bank(
+                                 w.data.1
+                             ));
+                         }
++                        wem::Codec::PtAdpcm
++                            if outbuf.len() as u64 != samples * 2 * w.channels as u64 =>
++                        {
++                            check_fail += 1;
++                            problems.push(format!(
++                                "check: media {mid}: PTADPCM decoded {} bytes, expected {}",
++                                outbuf.len(),
++                                samples * 2 * w.channels as u64
++                            ));
++                        }
+                         _ => {}
+                     }
+                 }
+@@ -401,7 +480,7 @@ fn bank(
+                 match codec {
+                     wem::Codec::Vorbis => n_vorbis += 1,
+                     wem::Codec::Adpcm => n_adpcm += 1,
+-                    wem::Codec::Pcm => n_pcm += 1,
++                    wem::Codec::PtAdpcm | wem::Codec::Pcm => n_pcm += 1,
+                 }
+                 Ok(())
+             })();
+@@ -446,7 +525,7 @@ fn bank(
+     }
+     let mut defaults = Map::new();
+     if !b.stmg.is_empty() {
+-        match bnk::globals(&b.stmg) {
++        match bnk::globals(&b.stmg, b.version) {
+             Ok(g) => defaults = globals_json(&g),
+             Err(e) => sum.problems.push(format!(
+                 "{name}: STMG (the game syncs' defaults) left out: {e}"
+@@ -534,7 +613,7 @@ fn scaling_name(s: u8) -> Option<&'static str> {
+ fn add_rtpcs(rtpc: &mut Map<String, Value>, target: u32, list: &[hirc::Rtpc]) {
+     for r in list {
+         let p = match (r.kind, r.param) {
+-            (0, 0 | 5 | 7) => "volume",
++            (0, 0 | 5 | 7 | 0x2B) => "volume",
+             (0, 2) => "pitch",
+             _ => continue,
+         };
+@@ -684,7 +763,13 @@ const NO_CODEBOOKS: &str = "(no codebooks)";
+ const ENTRY_CUE: u32 = 43573010;
+ const EXIT_CUE: u32 = 1539036744;
+ 
+-fn node(nid: u32, o: &Obj, cx: &mut Ctx, streamed: &mut BTreeSet<u32>) -> Option<Value> {
++fn node(
++    nid: u32,
++    o: &Obj,
++    cx: &mut Ctx,
++    streamed: &mut BTreeSet<u32>,
++    loose: &mut BTreeSet<u32>,
++) -> Option<Value> {
+     let mut m = Map::new();
+     let t = match o {
+         Obj::Sound { src, base } => {
+@@ -693,6 +778,8 @@ fn node(nid: u32, o: &Obj, cx: &mut Ctx, streamed: &mut BTreeSet<u32>) -> Option
+                 m.insert("media".into(), id(src.id));
+                 if src.stream != 0 {
+                     streamed.insert(src.id);
++                } else {
++                    loose.insert(src.id);
+                 }
+             } else {
+                 m.insert("plugin".into(), json!(src.plugin));
+@@ -844,8 +931,12 @@ fn node(nid: u32, o: &Obj, cx: &mut Ctx, streamed: &mut BTreeSet<u32>) -> Option
+         } => {
+             base_json(&mut m, nid, base, cx);
+             for s in sources {
+-                if s.stream != 0 {
+-                    streamed.insert(s.id);
++                if s.plugin & 0x0f == 1 && s.id != 0 {
++                    if s.stream != 0 {
++                        streamed.insert(s.id);
++                    } else {
++                        loose.insert(s.id);
++                    }
+                 }
+             }
+             let cl: Vec<Value> = clips
+diff --git a/setup-rs/crates/wwise/src/rd.rs b/setup-rs/crates/wwise/src/rd.rs
+index 6ef3fc3..9697a2f 100644
+--- a/setup-rs/crates/wwise/src/rd.rs
++++ b/setup-rs/crates/wwise/src/rd.rs
+@@ -70,4 +70,17 @@ impl<'a> Rd<'a> {
+         let n = self.count(n, 4)?;
+         (0..n).map(|_| self.u32()).collect()
+     }
++    /// A NUL-terminated UTF-8 string (Wwise 2019.2+ / bank version 137+).
++    pub fn stz(&mut self) -> Result<String> {
++        let start = self.p;
++        while self.p < self.b.len() {
++            if self.b[self.p] == 0 {
++                let s = String::from_utf8_lossy(&self.b[start..self.p]).into_owned();
++                self.p += 1;
++                return Ok(s);
++            }
++            self.p += 1;
++        }
++        Err(format!("unterminated string at {start}"))
++    }
+ }
+diff --git a/setup-rs/crates/wwise/src/wem.rs b/setup-rs/crates/wwise/src/wem.rs
+index a955348..269b04d 100644
+--- a/setup-rs/crates/wwise/src/wem.rs
++++ b/setup-rs/crates/wwise/src/wem.rs
+@@ -37,6 +37,7 @@ pub struct Marker {
+ pub enum Codec {
+     Vorbis,
+     Adpcm,
++    PtAdpcm,
+     Pcm,
+ }
+ 
+@@ -45,7 +46,7 @@ impl Codec {
+         match self {
+             Codec::Vorbis => "vorbis",
+             Codec::Adpcm => "adpcm",
+-            Codec::Pcm => "pcm",
++            Codec::PtAdpcm | Codec::Pcm => "pcm",
+         }
+     }
+ }
+@@ -175,6 +176,13 @@ impl Wem {
+             0x0002 if self.bits == 4 && self.block_align as u32 == 0x24 * self.channels as u32 => {
+                 Ok(Codec::Adpcm)
+             }
++            0x8311
++                if self.channels > 0
++                    && self.block_align as u32 % self.channels as u32 == 0
++                    && (self.block_align as u32 / self.channels as u32) >= 6 =>
++            {
++                Ok(Codec::PtAdpcm)
++            }
+             0x0001 | 0xFFFE if self.bits == 16 => Ok(Codec::Pcm),
+             f => Err(format!(
+                 "codec 0x{f:04x} ({} bits, block {}) is not one the player reads",
+@@ -200,11 +208,134 @@ impl Wem {
+                 }
+                 n
+             }
++            Codec::PtAdpcm => {
++                let ba = self.block_align as u64;
++                let fs = ba / ch;
++                let spf = 2 + (fs - 5) * 2;
++                let mut n = (size / ba) * spf;
++                let rest = size % ba;
++                let rch = rest / ch;
++                if rch >= 5 {
++                    n += 2 + (rch - 5) * 2;
++                }
++                n
++            }
+             Codec::Pcm => size / (2 * ch),
+         })
+     }
+ }
+ 
++/// Wwise 2019.1+ Platinum ADPCM (`0x8311`) lookup table `[index][nibble] -> (step, next_index)`.
++const PTADPCM_TABLE: [[(i32, u8); 16]; 16] = [
++    [
++        (-14, 2), (-10, 2), (-7, 1), (-5, 1), (-3, 0), (-2, 0), (-1, 0), (0, 0),
++        (0, 0), (1, 0), (2, 0), (3, 0), (5, 1), (7, 1), (10, 2), (14, 2),
++    ],
++    [
++        (-28, 3), (-20, 3), (-14, 2), (-10, 2), (-7, 1), (-5, 1), (-3, 1), (-1, 0),
++        (1, 0), (3, 1), (5, 1), (7, 1), (10, 2), (14, 2), (20, 3), (28, 3),
++    ],
++    [
++        (-56, 4), (-40, 4), (-28, 3), (-20, 3), (-14, 2), (-10, 2), (-6, 2), (-2, 1),
++        (2, 1), (6, 2), (10, 2), (14, 2), (20, 3), (28, 3), (40, 4), (56, 4),
++    ],
++    [
++        (-112, 5), (-80, 5), (-56, 4), (-40, 4), (-28, 3), (-20, 3), (-12, 3), (-4, 2),
++        (4, 2), (12, 3), (20, 3), (28, 3), (40, 4), (56, 4), (80, 5), (112, 5),
++    ],
++    [
++        (-224, 6), (-160, 6), (-112, 5), (-80, 5), (-56, 4), (-40, 4), (-24, 4), (-8, 3),
++        (8, 3), (24, 4), (40, 4), (56, 4), (80, 5), (112, 5), (160, 6), (224, 6),
++    ],
++    [
++        (-448, 7), (-320, 7), (-224, 6), (-160, 6), (-112, 5), (-80, 5), (-48, 5), (-16, 4),
++        (16, 4), (48, 5), (80, 5), (112, 5), (160, 6), (224, 6), (320, 7), (448, 7),
++    ],
++    [
++        (-896, 8), (-640, 8), (-448, 7), (-320, 7), (-224, 6), (-160, 6), (-96, 6), (-32, 5),
++        (32, 5), (96, 6), (160, 6), (224, 6), (320, 7), (448, 7), (640, 8), (896, 8),
++    ],
++    [
++        (-1792, 9), (-1280, 9), (-896, 8), (-640, 8), (-448, 7), (-320, 7), (-192, 7), (-64, 6),
++        (64, 6), (192, 7), (320, 7), (448, 7), (640, 8), (896, 8), (1280, 9), (1792, 9),
++    ],
++    [
++        (-3584, 10), (-2560, 10), (-1792, 9), (-1280, 9), (-896, 8), (-640, 8), (-384, 8), (-128, 7),
++        (128, 7), (384, 8), (640, 8), (896, 8), (1280, 9), (1792, 9), (2560, 10), (3584, 10),
++    ],
++    [
++        (-7168, 11), (-5120, 11), (-3584, 10), (-2560, 10), (-1792, 9), (-1280, 9), (-768, 9), (-256, 8),
++        (256, 8), (768, 9), (1280, 9), (1792, 9), (2560, 10), (3584, 10), (5120, 11), (7168, 11),
++    ],
++    [
++        (-14336, 11), (-10240, 11), (-7168, 11), (-5120, 11), (-3584, 10), (-2560, 10), (-1536, 10), (-512, 9),
++        (512, 9), (1536, 10), (2560, 10), (3584, 10), (5120, 11), (7168, 11), (10240, 11), (14336, 11),
++    ],
++    [
++        (-28672, 11), (-20480, 11), (-14336, 11), (-10240, 11), (-7168, 11), (-5120, 11), (-3072, 11), (-1024, 10),
++        (1024, 10), (3072, 11), (5120, 11), (7168, 11), (10240, 11), (14336, 11), (20480, 11), (28672, 11),
++    ],
++    [(0, 0); 16],
++    [(0, 0); 16],
++    [(0, 0); 16],
++    [(0, 0); 16],
++];
++
++fn decode_ptadpcm(data: &[u8], ch: usize, block_align: usize, out: &mut Vec<u8>) {
++    let fs = block_align / ch;
++    let spf = 2 + (fs - 5) * 2;
++    let nblocks = data.len() / block_align;
++    let rest = data.len() % block_align;
++    let rch = rest / ch;
++    let tail_samples = if rch >= 5 { 2 + (rch - 5) * 2 } else { 0 };
++    out.reserve((nblocks * spf + tail_samples) * ch * 2);
++    let mut chbuf = vec![0i16; ch * spf];
++    let decode_block = |blk: &[u8], fsz: usize, ns: usize, chbuf: &mut [i16], out: &mut Vec<u8>| {
++        for c in 0..ch {
++            let f = &blk[c * fsz..(c + 1) * fsz];
++            let mut h2 = i16::from_le_bytes([f[0], f[1]]) as i32;
++            let mut h1 = i16::from_le_bytes([f[2], f[3]]) as i32;
++            let mut idx = (f[4] as usize).min(12);
++            let dst = &mut chbuf[c * ns..(c + 1) * ns];
++            dst[0] = h2 as i16;
++            dst[1] = h1 as i16;
++            for i in 0..ns - 2 {
++                let b = f[5 + (i >> 1)];
++                let nib = if (i & 1) == 0 { b & 0x0f } else { b >> 4 } as usize;
++                let (step, next) = PTADPCM_TABLE[idx][nib];
++                idx = next as usize;
++                let s = (step + 2 * h1 - h2).clamp(-32768, 32767);
++                dst[2 + i] = s as i16;
++                h2 = h1;
++                h1 = s;
++            }
++        }
++        for i in 0..ns {
++            for c in 0..ch {
++                out.extend_from_slice(&chbuf[c * ns + i].to_le_bytes());
++            }
++        }
++    };
++    for bi in 0..nblocks {
++        decode_block(
++            &data[bi * block_align..(bi + 1) * block_align],
++            fs,
++            spf,
++            &mut chbuf,
++            out,
++        );
++    }
++    if tail_samples > 0 {
++        decode_block(
++            &data[nblocks * block_align..nblocks * block_align + rch * ch],
++            rch,
++            tail_samples,
++            &mut chbuf,
++            out,
++        );
++    }
++}
++
+ /// The media's bytes as the pak holds them. Vorbis needs the codebook libraries of the game's
+ /// Wwise (codebooks.rs); with several, the first whose stream decodes (its headers and first
+ /// packets) is taken.
+@@ -220,6 +351,15 @@ pub fn convert(
+             out.extend_from_slice(&wem[w.data.0..w.data.0 + w.data.1]);
+             Ok(())
+         }
++        Codec::PtAdpcm => {
++            decode_ptadpcm(
++                &wem[w.data.0..w.data.0 + w.data.1],
++                w.channels as usize,
++                w.block_align as usize,
++                out,
++            );
++            Ok(())
++        }
+         Codec::Vorbis => {
+             let mut last = String::from("no codebooks (the game's Wwise library)");
+             for lib in libs {

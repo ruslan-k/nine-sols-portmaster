@@ -1,0 +1,17 @@
+work/
+out/
+prebuilt/
+vendor/
+.mono64/
+*.apk
+*.obb
+*.zip
+*.so
+ua_host
+log.txt
+log.prev.txt
+data/
+wwise/
+StreamingAssets/
+bin/
+obj/

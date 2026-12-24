@@ -1,0 +1,30 @@
+{
+  "version": 4,
+  "name": "ninesols.zip",
+  "items": [
+    "Nine Sols.sh",
+    "ninesols/"
+  ],
+  "items_opt": [],
+  "attr": {
+    "title": "Nine Sols",
+    "porter": [
+      "ruslan-k"
+    ],
+    "desc": "Native ARM64 PortMaster port of Nine Sols (Unity 2022.3.62f3 Mono) via portmaster-unity.",
+    "inst": "Supply your own Steam (Windows) copy of Nine Sols and run build.sh, then copy Nine Sols.sh and ninesols/ to ports/.",
+    "genres": [
+      "action",
+      "platformer"
+    ],
+    "runtime": null,
+    "reqs": [
+      "64bit",
+      "opengl",
+      "hires"
+    ],
+    "arch": [
+      "aarch64"
+    ]
+  }
+}
