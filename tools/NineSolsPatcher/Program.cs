@@ -279,6 +279,11 @@ internal static class Program
     /// 2) XboxOneBluetoothAndroidUnityProfile maps Left/Right Trigger to Analog 12/11 (a Bluetooth
     ///    driver quirk), whereas ua_host exposes standard Android AXIS_LTRIGGER/AXIS_RTRIGGER at
     ///    Analog 6/7 (matching Xbox360AndroidUnityProfile). Patch them to Analog 6 and Analog 7.
+    /// 3) Disable InControl.UnityKeyboardProvider (GetKeyIsPressed/AnyKeyIsPressed -> false) so
+    ///    Unity Android's built-in gamepad-to-keyboard key synthesis (KEYCODE_BUTTON_L1 ->
+    ///    KeyCode.LeftShift = Dodge/Slide, R1 -> RightShift, L2/R2 -> LeftAlt/RightAlt, Start ->
+    ///    Return) never triggers keyboard bindings (e.g. LB both parrying and sliding) or flickers
+    ///    prompts to keyboard glyphs on handhelds.
     /// </summary>
     private static void PatchInControl(string managedDir)
     {
@@ -391,6 +396,44 @@ internal static class Program
         else
         {
             Console.Error.WriteLine("[NineSolsPatcher] Warning: XboxOneBluetoothAndroidUnityProfile.Define not found");
+        }
+
+        // 3. UnityKeyboardProvider: disable phantom keyboard polling (Android maps L1->LeftShift=Dodge, Start->Return, etc.)
+        var kbType = asm.MainModule.GetType("InControl.UnityKeyboardProvider");
+        if (kbType != null)
+        {
+            int kbPatched = 0;
+            int kbAlready = 0;
+            foreach (string mname in new[] { "GetKeyIsPressed", "AnyKeyIsPressed" })
+            {
+                var km = kbType.Methods.FirstOrDefault(m => m.Name == mname && m.HasBody);
+                if (km == null) continue;
+                if (km.Body.Instructions.Count == 2 &&
+                    km.Body.Instructions[0].OpCode == OpCodes.Ldc_I4_0 &&
+                    km.Body.Instructions[1].OpCode == OpCodes.Ret)
+                {
+                    kbAlready++;
+                    continue;
+                }
+                km.Body.Variables.Clear();
+                km.Body.ExceptionHandlers.Clear();
+                var kil = km.Body.GetILProcessor();
+                kil.Clear();
+                kil.Emit(OpCodes.Ldc_I4_0);
+                kil.Emit(OpCodes.Ret);
+                kbPatched++;
+                modified = true;
+            }
+            if (kbPatched > 0)
+                Console.WriteLine($"[NineSolsPatcher] Disabled InControl.UnityKeyboardProvider ({kbPatched} methods -> false) in InControl.dll");
+            else if (kbAlready == 2)
+                Console.WriteLine("[NineSolsPatcher] InControl.UnityKeyboardProvider already disabled");
+            else
+                Console.Error.WriteLine("[NineSolsPatcher] Warning: UnityKeyboardProvider methods not found");
+        }
+        else
+        {
+            Console.Error.WriteLine("[NineSolsPatcher] Warning: InControl.UnityKeyboardProvider not found");
         }
 
         if (modified)
