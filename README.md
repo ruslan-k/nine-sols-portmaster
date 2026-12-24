@@ -11,7 +11,7 @@ Tested live on **Anbernic RG Vita PRO** (RK3576, Mali-G52 MP2, 1920×1080 60 Hz 
 
 ## Highlights & Technical Notes
 
-- **Native ARM64 Unity 2022.3.62f3 Mono Execution:** Runs natively on `aarch64` via `ua_host` + `libil2cpp_mono.so` + ARM64 `unity-2022.3-mbe` (`libmonobdwgc-2.0.so`) and the official Unity `2022.3.62f3` Android ARM64 player (zero Box64/Wine overhead).
+- **Native ARM64 Unity 2022.3.62f3 Mono Execution:** Runs natively on `aarch64` via `ua_host` + `libil2cpp_mono.so` + ARM64 `unity-2022.3-mbe` (`libmonobdwgc-2.0.so`, patched with `tools/patches/thread-exit-2022.3.patch` to prevent Boehm GC `GC_destroy_thread_local` double-unregister crashes when idle .NET Thread Pool Workers exit) and the official Unity `2022.3.62f3` Android ARM64 player (zero Box64/Wine overhead).
 - **Full Wwise 2022.1 (`bank_version = 145`) Open-Source Audio (`tools/patches/wwise-v145.patch`):**
   - Extends `portmaster-unity`'s `pmu wwise` converter to parse Wwise 2022.1 (`v145`) `STMG` & `HIRC` soundbanks byte-for-byte, decode Wwise `0x8311` Platinum ADPCM (`PTADPCM`), resolve loose `Media/*.wem` files, and deduplicate all 251 shared streamed media tracks into `Init.uaww.pak`.
   - Converts and verifies all **203 soundbanks** (3,969 events, 9,384 nodes, 0 unresolved; Vorbis codebooks read locally from your `AkSoundEngine.dll`).

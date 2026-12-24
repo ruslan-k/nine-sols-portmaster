@@ -93,6 +93,11 @@ if [ -f "$WWISE_PATCH" ]; then
   fi
 fi
 
+# Ensure Mono 2022.3 bdwgc thread-exit fix is installed so Thread Pool Worker exits never double-unregister
+if [ -f "$ROOT/tools/patches/thread-exit-2022.3.patch" ] && [ ! -f "$PMUNITY_DIR/tools/mono64/patches/thread-exit-2022.3.patch" ]; then
+  cp -f "$ROOT/tools/patches/thread-exit-2022.3.patch" "$PMUNITY_DIR/tools/mono64/patches/thread-exit-2022.3.patch"
+fi
+
 PMU_BIN="$PMUNITY_DIR/setup-rs/target/release/pmu"
 [ -x "$PMU_BIN" ] || (cd "$PMUNITY_DIR/setup-rs" && cargo build --release --bin pmu)
 
