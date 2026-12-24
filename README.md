@@ -98,6 +98,7 @@ Tested live on **Anbernic RG Vita PRO** (RK3576, Mali-G52 MP2, 1920×1080 60 Hz 
 ## Runtime Configuration (`ninesols/port.env`)
 
 - `UA_RENDER_SIZE=1024x576` — Render swapchain resolution (`1024x576` default for smooth Mali-G52 performance; set `1280x720` for higher sharpness on stronger GPUs).
+- `UA_FRAME_RATE=45` — Frame rate cap (`45` FPS default for steady frame pacing and safe thermals on passively-cooled RK3576 handhelds; set `60` if desired).
 - `UA_PAD_NAME="Xbox Wireless Controller"` — Selects native Xbox ABXY prompts and Android `InControl` mapping.
 - `UA_FPS=0` — Set to `1` to log per-second FPS and frame-time telemetry in `ninesols/log.txt`.
 - `UA_PRESENT_THREAD=1`, `UA_GL_ARENA_MB=16`, `UA_GL_MEMO=0` — Dedicated Wayland present thread, 16 MB GLES3 dynamic vertex arena (0 arena overflows), and disabled draw-state memoization (avoids wasted CPU hash checks when draws do not repeat).
