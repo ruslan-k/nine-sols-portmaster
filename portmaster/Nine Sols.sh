@@ -27,7 +27,7 @@ else
 fi
 cd "$GAMEDIR" || exit 1
 mv -f "$GAMEDIR/log.txt" "$GAMEDIR/log.prev.txt" 2>/dev/null
-> "$GAMEDIR/log.txt" && exec > >(tee "$GAMEDIR/log.txt") 2>&1
+exec > "$GAMEDIR/log.txt" 2>&1
 echo "Nine Sols: ${CFW_NAME:-linux} on ${DEVICE_NAME:-$(uname -n)} (${DEVICE_ARCH:-$(uname -m)}), ${DISPLAY_WIDTH:-?}x${DISPLAY_HEIGHT:-?}, RAM $(awk '/MemTotal/{print int($2/1024)" MB"}' /proc/meminfo)"
 
 if [ "$(uname -m)" != aarch64 ]; then
@@ -51,6 +51,10 @@ for _wsock in /var/run/0-runtime-dir/wayland-1 /var/run/0-runtime-dir/wayland-0;
   if [ -S "$_wsock" ]; then
     export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/var/run/0-runtime-dir}"
     export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-$(basename "$_wsock")}"
+    if [ -z "${SWAYSOCK:-}" ]; then
+      _ssock="$(ls /var/run/0-runtime-dir/sway-ipc.*.sock 2>/dev/null | head -n 1 || true)"
+      [ -n "$_ssock" ] && export SWAYSOCK="$_ssock"
+    fi
     export SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-wayland}"
     export SDL_AUDIODRIVER="${SDL_AUDIODRIVER:-pulseaudio}"
     export MALI_WAYLAND_AFBC="${MALI_WAYLAND_AFBC:-0}"
@@ -67,14 +71,18 @@ export LD_LIBRARY_PATH="$GAMEDIR/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export UA_FPS="${UA_FPS:-0}"
 export UA_GL_PROGCACHE=1
 export UA_GL_ARENA=1
-export UA_GLES_POOL=1
-export UA_PRESENT_SYNC=end
 export UA_PAD_NAME="${UA_PAD_NAME:-Xbox Wireless Controller}"
 export UA_TOUCH="${UA_TOUCH:-0}"
 [ -d "$GAMEDIR/wwise" ] && export UA_WWISE_DATA="${UA_WWISE_DATA:-$GAMEDIR/wwise}"
 
 # Load per-game runtime overrides
 [ -f "$GAMEDIR/port.env" ] && source "$GAMEDIR/port.env"
+
+# Prevent stale Screenmanager / DefaultResolution entries in PlayerPrefs from overriding
+# UA_RENDER_SIZE with Unity Android's software-scaling offscreen blit
+if [ -n "${UA_RENDER_SIZE:-}" ] && ls "$GAMEDIR"/data/shared_prefs/*.prefs >/dev/null 2>&1; then
+  sed -i '/Screenmanager Resolution /d; /DefaultResolution/d; /ResolutionCheckedV2/d' "$GAMEDIR"/data/shared_prefs/*.prefs 2>/dev/null || true
+fi
 
 chmod +x "$GAMEDIR/ua_host" 2>/dev/null || true
 
